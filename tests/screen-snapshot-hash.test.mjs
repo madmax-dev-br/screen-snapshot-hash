@@ -12,6 +12,7 @@ import {
   createScreenSnapshotHash,
   parseScreenSnapshotHash,
   compareScreenSnapshotHash,
+  generateChangeHeatmap,
 } from '../src/screen-snapshot-hash.js';
 
 function createBuffer(width, height, [r, g, b, a = 255] = [245, 247, 250, 255]) {
@@ -306,4 +307,44 @@ test('unified snapshot hash supports visual-only or tree-only hashes and rejects
   assert.throws(() => compareScreenSnapshotHash(vOnly, tOnly));
   assert.throws(() => parseScreenSnapshotHash('v2:abc:def'));
   assert.throws(() => createScreenSnapshotHash({}));
+});
+
+test('generateChangeHeatmap builds 2x4 matrix, ASCII/ANSI text, and SVG from hashes or comparison', () => {
+  const hashA = createScreenSnapshotHash({ pixels: buildMobileScreen({ showButton: true }) });
+  const hashB = createScreenSnapshotHash({ pixels: buildMobileScreen({ showButton: false }) });
+
+  // From two unified hashes directly
+  const map = generateChangeHeatmap(hashA, hashB);
+  assert.equal(map.rows, 4);
+  assert.equal(map.cols, 2);
+  assert.equal(map.metric, 'totalDiff');
+  assert.equal(map.cells.length, 4);
+  assert.equal(map.cells[0].length, 2);
+
+  // Top-left untouched, bottom-right hot
+  assert.equal(map.cells[0][0].level, 'none');
+  assert.equal(map.cells[0][0].value, 0);
+  assert.equal(map.cells[3][1].label, 'r3c1');
+  assert.ok(map.cells[3][1].value > 15);
+  assert.ok(['high', 'critical'].includes(map.cells[3][1].level));
+  assert.ok(map.cells[3][1].intensity > 0.3);
+
+  // Text & SVG outputs
+  assert.ok(map.text.includes('r3c1'));
+  assert.ok(map.text.includes('█'));
+  assert.ok(map.svg.startsWith('<svg'));
+  assert.ok(map.svg.includes('data-chunk="r3c1"'));
+  assert.ok(map.svg.includes('</svg>'));
+
+  // From pre-computed comparison result + ANSI + colorDiff metric + ignored chunk
+  const cmp = compareScreenSnapshotHash(hashA, hashB, { ignoreChunks: [0] });
+  const fromCmp = generateChangeHeatmap(cmp, { metric: 'colorDiff', ansi: true });
+  assert.equal(fromCmp.metric, 'colorDiff');
+  assert.equal(fromCmp.cells[0][0].ignored, true);
+  assert.equal(fromCmp.cells[0][0].level, 'ignored');
+  assert.ok(fromCmp.text.includes('\x1b['));
+
+  // Rejects tree-only hashes
+  const tOnly = createScreenSnapshotHash({ snapshot: buildApkSnapshot() });
+  assert.throws(() => generateChangeHeatmap(tOnly, tOnly));
 });

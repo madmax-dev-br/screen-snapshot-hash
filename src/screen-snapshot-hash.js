@@ -557,3 +557,150 @@ export function compareScreenSnapshotHash(hashA, hashB, {
     reasons,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Change Heatmap Generator (matrix + ASCII/ANSI terminal grid + standalone SVG)
+// ---------------------------------------------------------------------------
+
+const HEAT_LEVELS = [
+  { max: 0, level: 'none', symbol: '░', color: '#dcfce7', textColor: '#166534', ansi: '\x1b[32m' },
+  { max: 5, level: 'low', symbol: '▒', color: '#fef08a', textColor: '#854d0e', ansi: '\x1b[33m' },
+  { max: 15, level: 'medium', symbol: '▓', color: '#fdba74', textColor: '#9a3412', ansi: '\x1b[38;5;208m' },
+  { max: 35, level: 'high', symbol: '█', color: '#f87171', textColor: '#7f1d1d', ansi: '\x1b[31m' },
+  { max: Infinity, level: 'critical', symbol: '█', color: '#dc2626', textColor: '#ffffff', ansi: '\x1b[1;31m' },
+];
+const IGNORED_STYLE = { level: 'ignored', symbol: '×', color: '#e2e8f0', textColor: '#475569', ansi: '\x1b[90m' };
+const ANSI_RESET = '\x1b[0m';
+const VALID_METRICS = new Set(['totalDiff', 'structureDiff', 'colorDiff']);
+
+function heatStyleFor(value, ignored) {
+  if (ignored) return IGNORED_STYLE;
+  for (const entry of HEAT_LEVELS) {
+    if (value <= entry.max) return entry;
+  }
+  return HEAT_LEVELS[HEAT_LEVELS.length - 1];
+}
+
+function resolveVisualComparison(inputA, inputB, options) {
+  if (typeof inputA === 'string' && typeof inputB === 'string') {
+    if (inputA.trim().startsWith(`${HASH_VERSION}:`)) {
+      const cmp = compareScreenSnapshotHash(inputA, inputB, options);
+      if (!cmp.visual) throw new Error('Cannot generate a visual heatmap from tree-only snapshot hashes.');
+      return cmp.visual;
+    }
+    return compareVisualHash(inputA, inputB, options);
+  }
+  if (inputA && typeof inputA === 'object') {
+    const visual = Array.isArray(inputA.chunks) ? inputA : inputA.visual;
+    if (visual && Array.isArray(visual.chunks)) return visual;
+  }
+  throw new Error('generateChangeHeatmap expects (hashA, hashB, options) or a comparison result with visual chunks.');
+}
+
+function renderTextHeatmap(cells, { ansi = false } = {}) {
+  const cellW = 10;
+  const bar = (left, mid, right) =>
+    left + Array.from({ length: CHUNK_COLS }, () => '─'.repeat(cellW)).join(mid) + right;
+
+  const lines = [bar('┌', '┬', '┐')];
+  for (let r = 0; r < CHUNK_ROWS; r++) {
+    const row = cells[r];
+    const topCells = row.map(c => ` ${c.label}`.padEnd(cellW));
+    const botCells = row.map(c => {
+      const valText = c.ignored ? 'ignored' : `${c.value.toFixed(2)}%`;
+      const raw = ` ${c.symbol} ${valText.padStart(6)} `.slice(0, cellW).padEnd(cellW);
+      return ansi ? `${c.ansi}${raw}${ANSI_RESET}` : raw;
+    });
+    lines.push(`│${topCells.join('│')}│`);
+    lines.push(`│${botCells.join('│')}│`);
+    if (r < CHUNK_ROWS - 1) lines.push(bar('├', '┼', '┤'));
+  }
+  lines.push(bar('└', '┴', '┘'));
+  return lines.join('\n');
+}
+
+function renderSvgHeatmap(cells, { width = 200, height = 400, metric = 'totalDiff' } = {}) {
+  const w = Math.max(80, Math.round(Number(width) || 200));
+  const h = Math.max(160, Math.round(Number(height) || 400));
+  const cellW = w / CHUNK_COLS;
+  const cellH = h / CHUNK_ROWS;
+  const parts = [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="Screen change heatmap (${metric})">`,
+    `  <rect x="0" y="0" width="${w}" height="${h}" rx="12" fill="#0f172a"/>`,
+  ];
+
+  for (let r = 0; r < CHUNK_ROWS; r++) {
+    for (let c = 0; c < CHUNK_COLS; c++) {
+      const cell = cells[r][c];
+      const x = Math.round(c * cellW * 100) / 100;
+      const y = Math.round(r * cellH * 100) / 100;
+      const cx = Math.round((x + cellW / 2) * 100) / 100;
+      const cy = Math.round((y + cellH / 2) * 100) / 100;
+      const mainLabel = cell.ignored ? 'ignored' : `${cell.value.toFixed(1)}%`;
+      const subLabel = cell.ignored ? '' : `S:${cell.structureDiff.toFixed(0)}% C:${cell.colorDiff.toFixed(0)}%`;
+
+      parts.push(
+        `  <g data-chunk="${cell.label}" data-level="${cell.level}">`,
+        `    <rect x="${x + 2}" y="${y + 2}" width="${cellW - 4}" height="${cellH - 4}" rx="6" fill="${cell.color}" stroke="#0f172a" stroke-width="1.5"/>`,
+        `    <text x="${cx}" y="${cy - 12}" text-anchor="middle" font-family="ui-monospace,monospace" font-size="11" fill="${cell.textColor}" opacity="0.8">${cell.label}</text>`,
+        `    <text x="${cx}" y="${cy + 6}" text-anchor="middle" font-family="ui-sans-serif,system-ui,sans-serif" font-size="15" font-weight="700" fill="${cell.textColor}">${mainLabel}</text>`,
+        ...(subLabel ? [`    <text x="${cx}" y="${cy + 22}" text-anchor="middle" font-family="ui-monospace,monospace" font-size="10" fill="${cell.textColor}" opacity="0.85">${subLabel}</text>`] : []),
+        '  </g>',
+      );
+    }
+  }
+
+  parts.push('</svg>');
+  return parts.join('\n');
+}
+
+/**
+ * Generates a 2×4 change heatmap from two hashes (unified or visual) or from a comparison result.
+ * Returns { rows, cols, metric, maxDiff, cells, text, svg }.
+ */
+export function generateChangeHeatmap(inputA, inputB = null, options = {}) {
+  const opts = (typeof inputA === 'string' && typeof inputB === 'string')
+    ? options
+    : (inputB && typeof inputB === 'object' ? inputB : options);
+  const metric = VALID_METRICS.has(opts.metric) ? opts.metric : 'totalDiff';
+  const scaleMax = Math.max(1, Number(opts.scaleMax) || 50);
+  const visual = resolveVisualComparison(inputA, inputB, opts);
+
+  const cells = Array.from({ length: CHUNK_ROWS }, () => new Array(CHUNK_COLS));
+  let maxDiff = 0;
+
+  for (const chunk of visual.chunks) {
+    const value = round2(chunk[metric] ?? 0);
+    const style = heatStyleFor(value, chunk.ignored);
+    const intensity = chunk.ignored ? 0 : round2(Math.min(1, value / scaleMax));
+    if (!chunk.ignored && value > maxDiff) maxDiff = value;
+
+    cells[chunk.row][chunk.col] = {
+      index: chunk.index,
+      row: chunk.row,
+      col: chunk.col,
+      label: chunk.label,
+      value,
+      intensity,
+      level: style.level,
+      symbol: style.symbol,
+      color: style.color,
+      textColor: style.textColor,
+      ansi: style.ansi,
+      ignored: chunk.ignored,
+      totalDiff: chunk.totalDiff,
+      structureDiff: chunk.structureDiff,
+      colorDiff: chunk.colorDiff,
+    };
+  }
+
+  return {
+    rows: CHUNK_ROWS,
+    cols: CHUNK_COLS,
+    metric,
+    maxDiff: round2(maxDiff),
+    cells,
+    text: renderTextHeatmap(cells, { ansi: !!opts.ansi }),
+    svg: renderSvgHeatmap(cells, { width: opts.width, height: opts.height, metric }),
+  };
+}

@@ -66,6 +66,44 @@ Também é possível usar apenas a parte visual (`{ pixels }` ou `{ canvas }`) o
 * `computeVisualHash(source)` / `compareVisualHash(hashA, hashB, options)`
 * `computeTreeHash(snapshot)` / `compareTreeHash(hashA, hashB)`
 * `parseScreenSnapshotHash(hash)`
+* `generateChangeHeatmap(hashA, hashB, options)` (ou `generateChangeHeatmap(comparisonResult, options)`)
+
+### Mapa de calor da mudança (`generateChangeHeatmap`)
+
+Gera o mapa de calor `2×4` apenas a partir das duas hashes (sem imagem original), retornando **matriz 2D (`cells`)**, **grade ASCII/ANSI (`text`)** para logs de terminal/CI e **SVG standalone (`svg`)** para relatórios HTML:
+
+```js
+import { generateChangeHeatmap } from './src/screen-snapshot-hash.js';
+
+const heatmap = generateChangeHeatmap(baselineHash, currentHash, {
+  metric: 'totalDiff', // 'totalDiff' | 'structureDiff' | 'colorDiff'
+  ansi: true,          // cores ANSI no terminal (opcional)
+  width: 200,          // largura do SVG (opcional)
+  height: 400,         // altura do SVG (opcional)
+});
+
+console.log(heatmap.text); // grade ASCII/ANSI
+// heatmap.svg   -> <svg ...> pronto para relatório HTML
+// heatmap.cells -> matriz 4×2 com { label, value, intensity, level, color, ignored }
+```
+
+Saída em texto (`heatmap.text`) quando um botão no canto inferior direito (`r3c1`) é removido:
+
+```text
+┌──────────┬──────────┐
+│ r0c0     │ r0c1     │
+│ ░  0.00% │ ░  0.00% │
+├──────────┼──────────┤
+│ r1c0     │ r1c1     │
+│ ░  0.00% │ ░  0.00% │
+├──────────┼──────────┤
+│ r2c0     │ r2c1     │
+│ ░  0.00% │ ░  0.00% │
+├──────────┼──────────┤
+│ r3c0     │ r3c1     │
+│ ░  0.00% │ █ 22.13% │
+└──────────┴──────────┘
+```
 
 ## Estrutura do projeto
 

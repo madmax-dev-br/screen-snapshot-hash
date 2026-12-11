@@ -1,6 +1,7 @@
 import {
   createScreenSnapshotHash,
   compareScreenSnapshotHash,
+  generateChangeHeatmap,
 } from '../src/screen-snapshot-hash.js';
 
 function createBuffer(width, height, [r, g, b, a = 255]) {
@@ -84,3 +85,7 @@ for (const [name, pixels, tree] of scenarios) {
     `maxChunk=${worst.label}(${cmp.visual.maxChunkDiff}%) | tree=${cmp.tree.diffPercent}%`
   );
 }
+
+console.log('\nHeatmap — Button removed (chunk r3c1):');
+const noButtonHash = createScreenSnapshotHash({ pixels: renderScreen({ showButton: false }), snapshot: buildTree() });
+console.log(generateChangeHeatmap(baseline, noButtonHash).text);

@@ -1,0 +1,27 @@
+{
+  "name": "screen-snapshot-hash",
+  "version": "0.1.0",
+  "description": "Compact perceptual UI snapshot hash (512-bit chunked visual + color hash + 256-bit component tree SimHash) with percentage diff and quadrant localization.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./src/screen-snapshot-hash.js",
+  "exports": {
+    ".": "./src/screen-snapshot-hash.js"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "demo": "node examples/demo.mjs",
+    "check": "node --check src/screen-snapshot-hash.js && node --check examples/demo.mjs"
+  },
+  "keywords": [
+    "snapshot-testing",
+    "perceptual-hash",
+    "dhash",
+    "simhash",
+    "visual-regression",
+    "ui-testing"
+  ],
+  "engines": {
+    "node": ">=18"
+  }
+}

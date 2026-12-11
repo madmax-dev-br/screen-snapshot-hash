@@ -70,21 +70,33 @@ You can also create visual-only (`{ pixels }` / `{ canvas }`) or tree-only (`{ s
 
 ### Change Heatmap (`generateChangeHeatmap`)
 
-Generates a `2×4` change heatmap directly from the two hashes (no original image needed), returning a **2D matrix (`cells`)**, an **ASCII/ANSI terminal grid (`text`)** for CI logs, and a **standalone SVG (`svg`)** for HTML reports:
+Projects a `2×4` change heatmap **directly on top of the live screenshot** taken during the test (while still storing only the baseline hash in Git). Untouched chunks stay transparent so the screenshot remains clear, while changed quadrants glow by severity (`low` → `medium` → `high` → `critical`).
+
+Returns a **2D matrix (`cells`)**, an **ASCII/ANSI terminal grid (`text`)**, a **standalone SVG (`svg`)** with the live screenshot embedded underneath, and an **alpha-blended RGBA pixel buffer (`overlayPixels`)**:
 
 ```js
-import { generateChangeHeatmap } from './src/screen-snapshot-hash.js';
+import {
+  generateChangeHeatmap,
+  drawHeatmapOverlay,
+  compositeHeatmapOnPixels,
+} from './src/screen-snapshot-hash.js';
 
+// Project the heatmap directly on top of the live screenshot (<canvas> or RGBA pixels):
 const heatmap = generateChangeHeatmap(baselineHash, currentHash, {
-  metric: 'totalDiff', // 'totalDiff' | 'structureDiff' | 'colorDiff'
-  ansi: true,          // ANSI colors for terminal output (optional)
-  width: 200,          // SVG width (optional)
-  height: 400,         // SVG height (optional)
+  background: currentCanvas,        // <canvas> or RGBA { data, width, height }
+  backgroundImage: screenshotUrl,   // optional: data URL / image URL (auto-read if background is a <canvas>)
+  metric: 'totalDiff',              // 'totalDiff' | 'structureDiff' | 'colorDiff'
+  opacityScale: 1,                  // optional: scale overlay alpha
+  ansi: true,                       // ANSI colors for terminal output (optional)
 });
 
-console.log(heatmap.text); // ASCII/ANSI grid
-// heatmap.svg   -> standalone <svg ...> ready for HTML reports
-// heatmap.cells -> 4×2 matrix of { label, value, intensity, level, color, ignored }
+console.log(heatmap.text); // ASCII/ANSI grid for CI logs
+// heatmap.svg           -> <svg> with live screenshot underneath + translucent overlay on top
+// heatmap.overlayPixels -> RGBA { data, width, height } with heatmap blended over the screenshot
+// heatmap.cells         -> 4×2 matrix of { label, value, intensity, level, color, rgb, overlayOpacity, ignored }
+
+// Or draw the translucent heatmap directly onto an existing live <canvas>:
+drawHeatmapOverlay(liveCanvas, heatmap);
 ```
 
 Example text output (`heatmap.text`) when a bottom-right button (`r3c1`) is removed:

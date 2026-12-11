@@ -559,19 +559,22 @@ export function compareScreenSnapshotHash(hashA, hashB, {
 }
 
 // ---------------------------------------------------------------------------
-// Change Heatmap Generator (matrix + ASCII/ANSI terminal grid + standalone SVG)
+// Change Heatmap Generator (matrix + ASCII/ANSI + live screenshot overlay + SVG)
 // ---------------------------------------------------------------------------
 
 const HEAT_LEVELS = [
-  { max: 0, level: 'none', symbol: '░', color: '#dcfce7', textColor: '#166534', ansi: '\x1b[32m' },
-  { max: 5, level: 'low', symbol: '▒', color: '#fef08a', textColor: '#854d0e', ansi: '\x1b[33m' },
-  { max: 15, level: 'medium', symbol: '▓', color: '#fdba74', textColor: '#9a3412', ansi: '\x1b[38;5;208m' },
-  { max: 35, level: 'high', symbol: '█', color: '#f87171', textColor: '#7f1d1d', ansi: '\x1b[31m' },
-  { max: Infinity, level: 'critical', symbol: '█', color: '#dc2626', textColor: '#ffffff', ansi: '\x1b[1;31m' },
+  { max: 0, level: 'none', symbol: '░', color: '#dcfce7', textColor: '#166534', rgb: [34, 197, 94], overlayOpacity: 0, ansi: '\x1b[32m' },
+  { max: 5, level: 'low', symbol: '▒', color: '#fef08a', textColor: '#854d0e', rgb: [250, 204, 21], overlayOpacity: 0.28, ansi: '\x1b[33m' },
+  { max: 15, level: 'medium', symbol: '▓', color: '#fdba74', textColor: '#9a3412', rgb: [249, 115, 22], overlayOpacity: 0.40, ansi: '\x1b[38;5;208m' },
+  { max: 35, level: 'high', symbol: '█', color: '#f87171', textColor: '#7f1d1d', rgb: [239, 68, 68], overlayOpacity: 0.52, ansi: '\x1b[31m' },
+  { max: Infinity, level: 'critical', symbol: '█', color: '#dc2626', textColor: '#ffffff', rgb: [220, 38, 38], overlayOpacity: 0.62, ansi: '\x1b[1;31m' },
 ];
-const IGNORED_STYLE = { level: 'ignored', symbol: '×', color: '#e2e8f0', textColor: '#475569', ansi: '\x1b[90m' };
+const IGNORED_STYLE = { level: 'ignored', symbol: '×', color: '#e2e8f0', textColor: '#475569', rgb: [148, 163, 184], overlayOpacity: 0.35, ansi: '\x1b[90m' };
 const ANSI_RESET = '\x1b[0m';
 const VALID_METRICS = new Set(['totalDiff', 'structureDiff', 'colorDiff']);
+
+const clamp01 = v => Math.max(0, Math.min(1, v));
+const escapeXml = str => String(str).replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
 function heatStyleFor(value, ignored) {
   if (ignored) return IGNORED_STYLE;
@@ -619,14 +622,24 @@ function renderTextHeatmap(cells, { ansi = false } = {}) {
   return lines.join('\n');
 }
 
-function renderSvgHeatmap(cells, { width = 200, height = 400, metric = 'totalDiff' } = {}) {
+function renderSvgHeatmap(cells, {
+  width = 200,
+  height = 400,
+  metric = 'totalDiff',
+  backgroundImage = null,
+  opacityScale = 1,
+} = {}) {
   const w = Math.max(80, Math.round(Number(width) || 200));
   const h = Math.max(160, Math.round(Number(height) || 400));
   const cellW = w / CHUNK_COLS;
   const cellH = h / CHUNK_ROWS;
+  const hasBg = typeof backgroundImage === 'string' && backgroundImage.length > 0;
+
   const parts = [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="Screen change heatmap (${metric})">`,
-    `  <rect x="0" y="0" width="${w}" height="${h}" rx="12" fill="#0f172a"/>`,
+    hasBg
+      ? `  <image href="${escapeXml(backgroundImage)}" x="0" y="0" width="${w}" height="${h}" preserveAspectRatio="none"/>`
+      : `  <rect x="0" y="0" width="${w}" height="${h}" rx="12" fill="#0f172a"/>`,
   ];
 
   for (let r = 0; r < CHUNK_ROWS; r++) {
@@ -639,14 +652,38 @@ function renderSvgHeatmap(cells, { width = 200, height = 400, metric = 'totalDif
       const mainLabel = cell.ignored ? 'ignored' : `${cell.value.toFixed(1)}%`;
       const subLabel = cell.ignored ? '' : `S:${cell.structureDiff.toFixed(0)}% C:${cell.colorDiff.toFixed(0)}%`;
 
-      parts.push(
-        `  <g data-chunk="${cell.label}" data-level="${cell.level}">`,
-        `    <rect x="${x + 2}" y="${y + 2}" width="${cellW - 4}" height="${cellH - 4}" rx="6" fill="${cell.color}" stroke="#0f172a" stroke-width="1.5"/>`,
-        `    <text x="${cx}" y="${cy - 12}" text-anchor="middle" font-family="ui-monospace,monospace" font-size="11" fill="${cell.textColor}" opacity="0.8">${cell.label}</text>`,
-        `    <text x="${cx}" y="${cy + 6}" text-anchor="middle" font-family="ui-sans-serif,system-ui,sans-serif" font-size="15" font-weight="700" fill="${cell.textColor}">${mainLabel}</text>`,
-        ...(subLabel ? [`    <text x="${cx}" y="${cy + 22}" text-anchor="middle" font-family="ui-monospace,monospace" font-size="10" fill="${cell.textColor}" opacity="0.85">${subLabel}</text>`] : []),
-        '  </g>',
-      );
+      if (hasBg) {
+        const fillAlpha = round2(clamp01(cell.overlayOpacity * opacityScale));
+        const fillRgb = `rgb(${cell.rgb[0]},${cell.rgb[1]},${cell.rgb[2]})`;
+        const strokeColor = cell.level === 'none' ? 'rgba(255,255,255,0.35)' : fillRgb;
+        const strokeWidth = cell.level === 'none' ? 1 : 2;
+        const badgeW = Math.min(cellW - 12, 112);
+        const badgeH = subLabel ? 42 : 28;
+
+        parts.push(
+          `  <g data-chunk="${cell.label}" data-level="${cell.level}">`,
+          `    <rect x="${x}" y="${y}" width="${cellW}" height="${cellH}" fill="${fillRgb}" fill-opacity="${fillAlpha}" stroke="${strokeColor}" stroke-width="${strokeWidth}"/>`,
+          ...(cell.level !== 'none'
+            ? [
+                `    <rect x="${round2(cx - badgeW / 2)}" y="${round2(cy - badgeH / 2)}" width="${round2(badgeW)}" height="${badgeH}" rx="6" fill="rgba(15,23,42,0.82)"/>`,
+                `    <text x="${cx}" y="${round2(cy - (subLabel ? 3 : -4))}" text-anchor="middle" font-family="ui-sans-serif,system-ui,sans-serif" font-size="12" font-weight="700" fill="#ffffff">${cell.label} · ${mainLabel}</text>`,
+                ...(subLabel ? [`    <text x="${cx}" y="${round2(cy + 13)}" text-anchor="middle" font-family="ui-monospace,monospace" font-size="10" fill="#e2e8f0">${subLabel}</text>`] : []),
+              ]
+            : [
+                `    <text x="${round2(x + 8)}" y="${round2(y + 16)}" font-family="ui-monospace,monospace" font-size="10" fill="rgba(255,255,255,0.75)" stroke="rgba(15,23,42,0.7)" stroke-width="2" paint-order="stroke">${cell.label}</text>`,
+              ]),
+          '  </g>',
+        );
+      } else {
+        parts.push(
+          `  <g data-chunk="${cell.label}" data-level="${cell.level}">`,
+          `    <rect x="${x + 2}" y="${y + 2}" width="${cellW - 4}" height="${cellH - 4}" rx="6" fill="${cell.color}" stroke="#0f172a" stroke-width="1.5"/>`,
+          `    <text x="${cx}" y="${cy - 12}" text-anchor="middle" font-family="ui-monospace,monospace" font-size="11" fill="${cell.textColor}" opacity="0.8">${cell.label}</text>`,
+          `    <text x="${cx}" y="${cy + 6}" text-anchor="middle" font-family="ui-sans-serif,system-ui,sans-serif" font-size="15" font-weight="700" fill="${cell.textColor}">${mainLabel}</text>`,
+          ...(subLabel ? [`    <text x="${cx}" y="${cy + 22}" text-anchor="middle" font-family="ui-monospace,monospace" font-size="10" fill="${cell.textColor}" opacity="0.85">${subLabel}</text>`] : []),
+          '  </g>',
+        );
+      }
     }
   }
 
@@ -655,8 +692,131 @@ function renderSvgHeatmap(cells, { width = 200, height = 400, metric = 'totalDif
 }
 
 /**
+ * Projects a heatmap onto a copy of the live screenshot RGBA buffer (or Canvas pixels) via alpha blending.
+ * Untouched chunks (0% diff) stay untouched except for a subtle grid line; changed chunks glow on top.
+ * Returns { data: Uint8ClampedArray, width, height }.
+ */
+export function compositeHeatmapOnPixels(source, heatmap, {
+  opacityScale = 1,
+  borderWidth = 2,
+} = {}) {
+  const { data, width, height } = extractPixels(source);
+  const cells = heatmap?.cells;
+  if (!Array.isArray(cells) || cells.length !== CHUNK_ROWS) {
+    throw new Error('compositeHeatmapOnPixels expects a heatmap object with a 4×2 cells matrix.');
+  }
+
+  const out = new Uint8ClampedArray(data);
+  const chunkW = width / CHUNK_COLS;
+  const chunkH = height / CHUNK_ROWS;
+  const bw = Math.max(0, Math.round(borderWidth));
+
+  for (let r = 0; r < CHUNK_ROWS; r++) {
+    for (let c = 0; c < CHUNK_COLS; c++) {
+      const cell = cells[r][c];
+      const alpha = clamp01((cell.overlayOpacity ?? 0) * opacityScale);
+      const x0 = Math.floor(c * chunkW);
+      const y0 = Math.floor(r * chunkH);
+      const x1 = Math.min(width, Math.ceil((c + 1) * chunkW));
+      const y1 = Math.min(height, Math.ceil((r + 1) * chunkH));
+      const [hr, hg, hb] = cell.rgb ?? [239, 68, 68];
+      const drawBorder = bw > 0 && cell.level !== 'none';
+
+      if (alpha === 0 && !drawBorder) continue;
+
+      const inv = 1 - alpha;
+      for (let y = y0; y < y1; y++) {
+        const isYBorder = drawBorder && (y - y0 < bw || y1 - 1 - y < bw);
+        for (let x = x0; x < x1; x++) {
+          const isBorder = isYBorder || (drawBorder && (x - x0 < bw || x1 - 1 - x < bw));
+          const idx = (y * width + x) * 4;
+          if (isBorder) {
+            out[idx] = hr;
+            out[idx + 1] = hg;
+            out[idx + 2] = hb;
+            out[idx + 3] = 255;
+          } else if (alpha > 0) {
+            out[idx] = Math.round(out[idx] * inv + hr * alpha);
+            out[idx + 1] = Math.round(out[idx + 1] * inv + hg * alpha);
+            out[idx + 2] = Math.round(out[idx + 2] * inv + hb * alpha);
+          }
+        }
+      }
+    }
+  }
+
+  return { data: out, width, height };
+}
+
+/**
+ * Projects a heatmap directly onto an existing live <canvas> (or CanvasRenderingContext2D).
+ * Ideal for overlaying change hotspots right on top of the current screenshot in a browser.
+ */
+export function drawHeatmapOverlay(canvasOrCtx, heatmap, {
+  opacityScale = 1,
+  showLabels = true,
+  borderWidth = 2,
+} = {}) {
+  const ctx = typeof canvasOrCtx?.getContext === 'function' ? canvasOrCtx.getContext('2d') : canvasOrCtx;
+  if (!ctx || typeof ctx.fillRect !== 'function') {
+    throw new Error('drawHeatmapOverlay requires a Canvas or CanvasRenderingContext2D.');
+  }
+  const cells = heatmap?.cells;
+  if (!Array.isArray(cells) || cells.length !== CHUNK_ROWS) {
+    throw new Error('drawHeatmapOverlay expects a heatmap object with a 4×2 cells matrix.');
+  }
+  const width = ctx.canvas?.width ?? canvasOrCtx.width;
+  const height = ctx.canvas?.height ?? canvasOrCtx.height;
+  if (!(width > 0 && height > 0)) throw new Error('Target canvas has empty dimensions.');
+
+  const cellW = width / CHUNK_COLS;
+  const cellH = height / CHUNK_ROWS;
+
+  ctx.save?.();
+  for (let r = 0; r < CHUNK_ROWS; r++) {
+    for (let c = 0; c < CHUNK_COLS; c++) {
+      const cell = cells[r][c];
+      const x = c * cellW;
+      const y = r * cellH;
+      const alpha = clamp01((cell.overlayOpacity ?? 0) * opacityScale);
+      const [hr, hg, hb] = cell.rgb ?? [239, 68, 68];
+
+      if (alpha > 0) {
+        ctx.fillStyle = `rgba(${hr},${hg},${hb},${round2(alpha)})`;
+        ctx.fillRect(x, y, cellW, cellH);
+      }
+
+      if (borderWidth > 0) {
+        ctx.lineWidth = cell.level === 'none' ? 1 : borderWidth;
+        ctx.strokeStyle = cell.level === 'none' ? 'rgba(255,255,255,0.35)' : `rgb(${hr},${hg},${hb})`;
+        ctx.strokeRect(x, y, cellW, cellH);
+      }
+
+      if (showLabels && cell.level !== 'none' && typeof ctx.fillText === 'function') {
+        const label = cell.ignored ? `${cell.label} · ignored` : `${cell.label} · ${cell.value.toFixed(1)}%`;
+        const cx = x + cellW / 2;
+        const cy = y + cellH / 2;
+        const pillW = Math.min(cellW - 12, 116);
+        const pillH = 26;
+        ctx.fillStyle = 'rgba(15,23,42,0.82)';
+        ctx.fillRect(cx - pillW / 2, cy - pillH / 2, pillW, pillH);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 12px ui-sans-serif, system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, cx, cy);
+      }
+    }
+  }
+  ctx.restore?.();
+  return ctx;
+}
+
+/**
  * Generates a 2×4 change heatmap from two hashes (unified or visual) or from a comparison result.
- * Returns { rows, cols, metric, maxDiff, cells, text, svg }.
+ * Pass `background` (RGBA pixels or Canvas of the live screenshot) and/or `backgroundImage` (data URL/URL)
+ * to project the translucent heatmap directly on top of the current screenshot.
+ * Returns { rows, cols, metric, maxDiff, cells, text, svg, overlayPixels }.
  */
 export function generateChangeHeatmap(inputA, inputB = null, options = {}) {
   const opts = (typeof inputA === 'string' && typeof inputB === 'string')
@@ -664,6 +824,7 @@ export function generateChangeHeatmap(inputA, inputB = null, options = {}) {
     : (inputB && typeof inputB === 'object' ? inputB : options);
   const metric = VALID_METRICS.has(opts.metric) ? opts.metric : 'totalDiff';
   const scaleMax = Math.max(1, Number(opts.scaleMax) || 50);
+  const opacityScale = opts.opacityScale !== undefined ? Math.max(0, Number(opts.opacityScale)) : 1;
   const visual = resolveVisualComparison(inputA, inputB, opts);
 
   const cells = Array.from({ length: CHUNK_ROWS }, () => new Array(CHUNK_COLS));
@@ -686,6 +847,8 @@ export function generateChangeHeatmap(inputA, inputB = null, options = {}) {
       symbol: style.symbol,
       color: style.color,
       textColor: style.textColor,
+      rgb: style.rgb,
+      overlayOpacity: style.overlayOpacity,
       ansi: style.ansi,
       ignored: chunk.ignored,
       totalDiff: chunk.totalDiff,
@@ -694,6 +857,18 @@ export function generateChangeHeatmap(inputA, inputB = null, options = {}) {
     };
   }
 
+  const background = opts.background ?? null;
+  let backgroundImage = opts.backgroundImage ?? null;
+  if (!backgroundImage && background && typeof background.toDataURL === 'function') {
+    backgroundImage = background.toDataURL('image/png');
+  }
+
+  const svgWidth = opts.width ?? background?.width ?? 200;
+  const svgHeight = opts.height ?? background?.height ?? 400;
+  const overlayPixels = background
+    ? compositeHeatmapOnPixels(background, { cells }, { opacityScale, borderWidth: opts.borderWidth ?? 2 })
+    : null;
+
   return {
     rows: CHUNK_ROWS,
     cols: CHUNK_COLS,
@@ -701,6 +876,13 @@ export function generateChangeHeatmap(inputA, inputB = null, options = {}) {
     maxDiff: round2(maxDiff),
     cells,
     text: renderTextHeatmap(cells, { ansi: !!opts.ansi }),
-    svg: renderSvgHeatmap(cells, { width: opts.width, height: opts.height, metric }),
+    svg: renderSvgHeatmap(cells, {
+      width: svgWidth,
+      height: svgHeight,
+      metric,
+      backgroundImage,
+      opacityScale,
+    }),
+    overlayPixels,
   };
 }

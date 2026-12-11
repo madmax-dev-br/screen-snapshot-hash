@@ -13,6 +13,8 @@ import {
   parseScreenSnapshotHash,
   compareScreenSnapshotHash,
   generateChangeHeatmap,
+  compositeHeatmapOnPixels,
+  drawHeatmapOverlay,
 } from '../src/screen-snapshot-hash.js';
 
 function createBuffer(width, height, [r, g, b, a = 255] = [245, 247, 250, 255]) {
@@ -347,4 +349,63 @@ test('generateChangeHeatmap builds 2x4 matrix, ASCII/ANSI text, and SVG from has
   // Rejects tree-only hashes
   const tOnly = createScreenSnapshotHash({ snapshot: buildApkSnapshot() });
   assert.throws(() => generateChangeHeatmap(tOnly, tOnly));
+});
+
+test('heatmap projects translucent overlay on top of live screenshot pixels, Canvas, and SVG', () => {
+  const baselineScreen = buildMobileScreen({ showButton: true });
+  const liveScreen = buildMobileScreen({ showButton: false });
+  const hashA = createScreenSnapshotHash({ pixels: baselineScreen });
+  const hashB = createScreenSnapshotHash({ pixels: liveScreen });
+
+  // 1) RGBA pixel overlay via background option
+  const map = generateChangeHeatmap(hashA, hashB, {
+    background: liveScreen,
+    backgroundImage: 'data:image/png;base64,iVBORw0KGgo=',
+  });
+  assert.ok(map.overlayPixels);
+  assert.equal(map.overlayPixels.width, liveScreen.width);
+  assert.equal(map.overlayPixels.height, liveScreen.height);
+
+  // Untouched chunk r0c0 (pixel at 50, 50) must stay identical to liveScreen
+  const untouchedIdx = (50 * liveScreen.width + 50) * 4;
+  assert.equal(map.overlayPixels.data[untouchedIdx], liveScreen.data[untouchedIdx]);
+  assert.equal(map.overlayPixels.data[untouchedIdx + 1], liveScreen.data[untouchedIdx + 1]);
+  assert.equal(map.overlayPixels.data[untouchedIdx + 2], liveScreen.data[untouchedIdx + 2]);
+
+  // Changed chunk r3c1 (pixel at 270, 630) must be tinted warmer/redder than liveScreen
+  const hotIdx = (630 * liveScreen.width + 270) * 4;
+  assert.notEqual(map.overlayPixels.data[hotIdx + 1], liveScreen.data[hotIdx + 1]);
+  assert.ok(map.overlayPixels.data[hotIdx] > map.overlayPixels.data[hotIdx + 1]);
+
+  // SVG embeds the live screenshot underneath and projects translucent rects on top
+  assert.ok(map.svg.includes('<image href="data:image/png;base64,iVBORw0KGgo="'));
+  assert.ok(map.svg.includes('width="360" height="720"'));
+  assert.ok(map.svg.includes('fill-opacity="0"')); // untouched chunks stay clear
+  assert.ok(map.svg.includes('r3c1 · '));
+
+  // 2) Auto-extracts data URL from a Canvas with toDataURL()
+  const mockCanvas = {
+    width: liveScreen.width,
+    height: liveScreen.height,
+    getContext: () => ({ getImageData: () => ({ data: liveScreen.data, width: liveScreen.width, height: liveScreen.height }) }),
+    toDataURL: () => 'data:image/png;base64,MOCKCANVAS',
+  };
+  const fromCanvas = generateChangeHeatmap(hashA, hashB, { background: mockCanvas });
+  assert.ok(fromCanvas.svg.includes('<image href="data:image/png;base64,MOCKCANVAS"'));
+  assert.ok(compositeHeatmapOnPixels(liveScreen, fromCanvas).data.length === liveScreen.data.length);
+
+  // 3) drawHeatmapOverlay draws directly onto a live 2D canvas context
+  const ops = [];
+  const fakeCtx = {
+    canvas: { width: 360, height: 720 },
+    save() { ops.push('save'); },
+    restore() { ops.push('restore'); },
+    fillRect(x, y, w, h) { ops.push(['fillRect', x, y, w, h, this.fillStyle]); },
+    strokeRect(x, y, w, h) { ops.push(['strokeRect', x, y, w, h]); },
+    fillText(text) { ops.push(['fillText', text]); },
+  };
+  drawHeatmapOverlay(fakeCtx, map);
+  assert.equal(ops[0], 'save');
+  assert.equal(ops[ops.length - 1], 'restore');
+  assert.ok(ops.some(op => Array.isArray(op) && op[0] === 'fillText' && op[1].startsWith('r3c1')));
 });
